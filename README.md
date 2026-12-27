@@ -12,17 +12,17 @@ Requires **Python 3.11+ on Linux**, `/proc`, and a filesystem supporting
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/maildir2tb-mbox /path/to/Maildir /path/to/output
+.venv/bin/maildir2tb /path/to/Maildir /path/to/output
 ```
 
 Or run from this checkout:
 
 ```sh
-python3 -m maildir2tb_mbox /path/to/Maildir /path/to/output
+python3 -m maildir2tb /path/to/Maildir /path/to/output
 ```
 
 The command takes exactly two positional arguments. `--help` and `--version`
-are also available. The original draft `maildir2tb-mbox.sh` is retained for
+are also available. The original draft `maildir2tb.sh` is retained for
 reference; use the Python command above.
 
 Close Thunderbird before writing its local storage. Stop source mail delivery
@@ -48,7 +48,7 @@ Every Maildir must contain `cur`, `new`, and `tmp`. Only direct regular files in
 special files, malformed messages, and unsupported layouts cause a nonzero exit.
 
 For a staged import, close Thunderbird and copy the generated `Maildir` mailbox,
-its `Maildir.sbd` directory (when present), and `.maildir2tb-mbox-Maildir` metadata
+its `Maildir.sbd` directory (when present), and `.maildir2tb-Maildir` metadata
 directory together into Local Folders, checking for collisions first. Thunderbird
 creates its own `.msf` indexes. No account or profile settings are changed.
 
@@ -71,7 +71,7 @@ creates its own `.msf` indexes. No account or profile settings are changed.
   supplies the envelope timestamp. Malformed headers or header blocks above
   1 MiB are rejected. Bodies and arbitrarily long body lines are streamed.
 
-The hidden `.maildir2tb-mbox-NAME` directory contains a versioned JSONL manifest,
+The hidden `.maildir2tb-NAME` directory contains a versioned JSONL manifest,
 summary, and `COMPLETE` marker. The manifest records source hashes, original
 header bytes, offsets, body lengths, flags, dates, and exclusions. It contains
 private mail metadata: keep it as securely as the mailboxes. Summary warnings

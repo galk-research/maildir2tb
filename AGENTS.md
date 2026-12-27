@@ -7,7 +7,7 @@ local, mbox-based mail folders. The command accepts exactly two positional
 arguments:
 
 ```text
-maildir2tb-mbox SOURCE_MAILDIR TARGET_THUNDERBIRD_FOLDER
+maildir2tb SOURCE_MAILDIR TARGET_THUNDERBIRD_FOLDER
 ```
 
 `SOURCE_MAILDIR` is the root of the input tree. `TARGET_THUNDERBIRD_FOLDER` is
