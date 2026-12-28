@@ -1,0 +1,185 @@
+# Format and compatibility contract
+
+Version 0.1.0 was last checked on 2026-12-28.
+
+## Storage
+
+One mboxrd file per folder, with no added filename extension. Descendants use
+matching `.sbd` directories; empty parent mailboxes are materialized. The import
+root uses the source basename. `.msf` files are left to Thunderbird.
+
+The implementation follows the storage and flag references linked in
+[PLAN.md](../PLAN.md), particularly Thunderbird's
+[folder storage documentation](https://source-docs.thunderbird.net/en/latest/backend/folder_storage.html),
+[message flags](https://searchfox.org/comm-central/source/mailnews/base/public/nsMsgMessageFlags.idl),
+and [mboxrd implementation discussion](https://bugzilla.mozilla.org/show_bug.cgi?id=1719121).
+Source inspection in the plan used comm-central revision `677bc885` (2026-12-26);
+actual compatibility results below are for the installed executable.
+
+Envelopes use `From - DDD MMM dd hh:mm:ss yyyy` in UTC, derived from source mtime.
+Every message line matching `^>*From ` gains one `>`. Header/body line endings
+are retained. One LF follows a message ending in LF; otherwise two LFs are
+appended. The manifest records padding and body length to distinguish framing
+from original bytes. Payload reconstruction is hash-checked before publication.
+
+Read=0x0001, Replied=0x0002, Marked=0x0004, Forwarded=0x1000. Status2 is currently
+zero. No Expunged, Queued, Template, runtime New, or IMAPDeleted bits are emitted.
+The root/source header metadata stays in the manifest; this is a deliberate
+limitation for states without a safe, verified local representation.
+
+## Manifest version 1
+
+The JSONL stream has `format`, `folder`, `message`, `failed`, and `excluded` record types.
+Messages contain the source-relative path, mailbox path, output byte offset and
+length, SHA-256 of source bytes, complete original header block as base64, original
+body size, boundary padding length, mtime in nanoseconds, raw flags, `new`/`cur`
+state, resolved keywords, and warnings. Original headers plus the decoded body
+recover the source bytes; manifests are therefore sensitive data. Summary JSON
+records counts and mailbox hashes. The final marker is `COMPLETE` when every
+selected message converted, or `PARTIAL` when some failed parsing.
+
+Excluded records cover `tmp` and other non-message files. Server indexes, UIDs,
+ACLs, quotas and subscriptions are not migrated into Thunderbird behavior.
+Their paths are inventoried; the tool does not archive every excluded file's
+contents. Preserve the unchanged source when that metadata matters.
+
+Zero-byte files in `cur` and `new` produce an `excluded` record with
+`reason` set to `empty`. They count only toward `skipped_empty` and produce
+no mbox envelope, warning or retry entry. This also applies when processing
+an older failure list that includes empty files.
+
+### Skipped messages and retry lists
+
+The converter detects message format errors before emitting the mbox envelope.
+It records each failure in the manifest and in `failures.jsonl` inside the
+same metadata directory. This file exists only when messages were skipped.
+Each line is a UTF-8 JSON object, for example
+
+```json
+{"attempt": 0, "error": "Header continuation without a field", "source": ".Projects/cur/example:2,S", "type": "failed"}
+```
+
+The `source` path is relative to the supplied Maildir. JSON escaping preserves
+filenames containing newlines. The report contains no message headers or bodies.
+Summary counts `messages` and `source_bytes` cover successful messages only.
+`failed_messages` counts skipped messages separately from warnings.
+
+The initial import has `attempt` 0. A retry increments this number and uses
+the input basename with a `-retry-N` suffix, shortening the basename if
+needed for the 180-byte limit. Only listed messages, their containing
+Maildirs and relevant keyword files enter the retry inventory. The converter
+rejects empty lists, duplicate paths, inconsistent attempts, missing files,
+symlinks and paths outside the allowed `cur` and `new` locations.
+Source changes, filesystem errors and failed verification remain fatal.
+See [retry instructions](../README.md#retrying-skipped-messages).
+
+### Inserted header/body separator
+
+After handling a legacy envelope, the reader checks each physical line up
+to the first empty LF or CRLF line. A field name must contain one or more
+printable ASCII characters other than space or colon, immediately followed
+by a colon. A leading space or tab continues an existing field.
+
+Only a malformed final line can become the first body line. The writer
+inserts CRLF if the preceding header block ends in CRLF and LF otherwise.
+It preserves the heading and the empty line after it, applying normal
+mboxrd quoting to both the heading and the rest of the body. See the
+[before and after example](../README.md#missing-blank-line-before-the-message-body).
+
+| Manifest field | Meaning when a separator was inserted |
+| --- | --- |
+| `inserted_separator` | `true`, with one warning for this insertion. Older records without this field imply `false`. |
+| `source_headers_base64` | Original bytes up to the start of the heading, excluding the new blank line. |
+| `body_size` | Unquoted byte count from the heading through the end of the source message, including the original blank line. |
+| `source_size` and `source_sha256` | Size and hash of the unchanged source message. |
+
+To reconstruct the source, decode `source_headers_base64` and append exactly
+`body_size` bytes from the unquoted output body. Omit the generated separator
+and trailing mbox padding. The verifier checks the resulting SHA-256 before
+publication.
+
+## Validation performed
+
+The automated suite covers zero-byte files in normal runs and retries, partial imports,
+successive selective retries and unsafe retry paths. The suite covers the separator
+rule with LF and CRLF, folded fields, malformed earlier lines, headings that
+start with `From `, and reconstruction using Git's independent mboxrd reader.
+Other coverage includes mixed LF/CRLF, binary
+payloads, MIME attachment bytes, duplicate Message-IDs, huge lines and quote runs,
+all combinations of standard Maildir flags, nested/Maildir++ folders, empty and
+Unicode folders, filename newlines, source snapshots, collisions, symlinks,
+source changes, corruption, interrupted publication, and injected write failures.
+
+The opt-in integration script tested **Thunderbird 153.9.0 ESR on Linux**, using
+a disposable headless profile with mbox Local Folders. Thunderbird discovered
+the generated root, nested parent and empty/Unicode folders, and ignored the
+hidden converter metadata directory. Five root messages reconstructed with
+flags `[0, 1, 7, 4096, 0]`, three unread, original Date values, and a `$label1`
+keyword. Reading through Thunderbird's message stream preserved `From ` and
+`>From ` body lines. Compaction preserved all five messages, including the
+manifest-only draft/trashed case. After shutdown, removing only this disposable
+profile's indexes and restarting reproduced those results. Raw observations are
+in [thunderbird-validation.json](thunderbird-validation.json).
+
+A separate run in a disposable Thunderbird 153.9.0 profile used five synthetic
+messages with a missing blank line before a report heading. Thunderbird read
+the original subjects and returned the heading as the first body line. The
+same checks passed after compaction and index reconstruction. This run is
+separate from the saved JSON report and the automated test count.
+
+A separate synthetic retry check in Thunderbird 153.9.0 found five messages
+in the original root mailbox and only the corrected message in `Import-retry-1`.
+The counts held after compacting the original folder and rebuilding indexes.
+
+## Remaining compatibility limits
+
+This is an initial implementation, not a claim that all plan release gates have
+passed. Only the installed ESR version was available for validation; a distinct
+current release and other operating systems remain untested. The implementation
+currently requires Linux `/proc` and `renameat2`; no Windows/macOS support is
+claimed. No native draft UI equivalence, transient-new indicator, custom tag
+colors, or server metadata equivalence is claimed. Colons in folder names become `--`, with warnings and collision checks. Other
+reserved/unsafe names are rejected rather than automatically encoded. Source and target paths containing
+symlink components are rejected. A live source cannot be made consistent by
+stat checks; use a stable snapshot or stop writers.
+
+## Legacy envelopes and destination renaming (2026-12-28)
+
+The real archive exposed Maildir files with a leading mbox `From ...` separator.
+The parser removes the leading envelope only from generated headers and
+preserves its original bytes in `source_headers_base64`. Source hashing includes
+the entire envelope. `source_envelope` marks these messages. A manifest warning records
+the transformation. Body bytes are retained, with no inferred mbox unquoting.
+Folder colons map to `--` for the import root and every descendant.
+`folder_renames` in summary JSON
+records the paths and the CLI emits warnings. Colliding names fail before
+publication.
+
+Some legacy envelopes are joined directly to the first header. When an RFC-style
+envelope timestamp with numeric or recognized named timezone is immediately followed by a field name,
+the converter retains that field and its continuations rather than discarding the
+whole physical line. Both LF and CRLF forms have synthetic regression coverage.
+
+An envelope can also span two physical lines. After a leading `From ` line,
+the parser recognizes a second line beginning with spaces or tabs, an
+angle-bracketed address and an RFC-style date with a recognized time zone.
+The timestamp can end the line or run directly into a field name, as in
+`-0400Return-path:`. Both forms preserve the first field and its folded
+continuations. An ambiguous indented line still triggers a message format
+error and appears in `failures.jsonl`.
+
+The fallback for localized or obsolete envelope dates recognizes a clock and a
+following standard field such as `Received:`, with optional numeric or named
+timezone. It does not decode or rewrite localized date bytes in the retained
+original-header record. Synthetic tests cover named zones, extra whitespace,
+one-digit hours, omitted weekdays, and non-ASCII month text.
+
+A fresh real-mail sample converted 1,000 messages without folder-name or header
+exclusions (699 had legacy envelopes). The source hashes for all 1,000 originals
+and recorded source metadata were unchanged. This was a temporary-copy test;
+no original archive files were written. Output is kept outside version control.
+
+Replaying the earlier sample-selection sequence reproduced all 2,253 rejected
+legacy-envelope messages. All now pass header parsing; the 1,000 messages that
+previously passed still pass. This replay read headers only, with no-atime
+read-only opens.

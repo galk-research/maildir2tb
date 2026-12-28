@@ -1,5 +1,32 @@
 # Project guidance
 
+## Protected local mail archive
+
+`Maildir/` is the user's real mail archive, approximately 80 GB. **NEVER modify
+anything in this tree.** Never run cleanup, repair, rename, chmod, timestamp
+restoration, or write-capable mailbox APIs against it. Never commit its contents.
+Use read-only access (with no-atime reads when supported) and place all samples,
+temporary files, reports, and converted output outside `Maildir/`.
+For limited tests, copy only the requested number of messages to a separate
+sample and convert that copy. `tb-converted/` is the designated test output;
+its real message contents and manifests must not be committed either.
+Keep both trees out of routine searches, test discovery, and staging. The
+manifest contains original message headers even when encoded as base64.
+
+## Working from this checkout
+
+- Use Python 3.11+ on Linux with `/proc` and filesystem support for
+  `renameat2(RENAME_NOREPLACE)`. The converter uses only the standard library.
+- Run `python3 -m maildir2tb --help` from the repository root. Both the module
+  and the installed command call `maildir2tb/cli.py`. The draft
+  `maildir2tb.sh` can truncate existing files and is for reference only.
+- In `maildir2tb/`, `discovery.py` inventories the source in SQLite and maps
+  folder names. `safety.py` handles descriptor-relative opens and safe renames.
+  `converter.py` coordinates staging, manifest creation, and publication.
+- For mboxrd or flag changes, read `docs/format.md` and check both the encoder
+  in `writer.py` and the read-back checks in `verify.py`. Keep the format
+  notes and synthetic round-trip tests in sync with any changes.
+
 ## Purpose and interface
 
 Build a command-line tool that bulk converts a Maildir tree into Thunderbird
@@ -86,6 +113,16 @@ messages stored directly in the source root.
   installation, supported layouts, metadata handling, or limitations change.
 
 ## Validation
+
+Run `python3 -m pytest -q tests/` from the repository root with pytest and Git
+installed. `tests/test_conversion.py` builds fixtures under `tmp_path` and uses
+`git mailsplit` as an independent mboxrd reader. Use the existing `_hook` in
+`convert()` to simulate failures during staging or publication.
+
+Two optional checks write reports. `python3 scripts/thunderbird_check.py`
+launches a disposable headless Thunderbird profile and rewrites
+`docs/thunderbird-validation.json`. `python3 scripts/benchmark.py` benchmarks
+synthetic mail and rewrites `docs/benchmark.json` unless given `--output PATH`.
 
 Use synthetic mail fixtures and temporary directories; do not commit real mail.
 Meaningful conversion tests should cover:

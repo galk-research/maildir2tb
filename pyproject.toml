@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maildir2tb"
+version = "0.1.0"
+description = "Read-only Maildir to Thunderbird mboxrd conversion"
+requires-python = ">=3.11"
+
+[project.scripts]
+maildir2tb = "maildir2tb.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["maildir2tb*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -225,3 +225,10 @@ __marimo__/
 # editor
 *~
 
+
+# Private local mail archive and conversion output
+/Maildir/
+/tb-converted/
+Maildir*/*
+Maildir*/
+

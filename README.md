@@ -21,9 +21,9 @@ Or run from this checkout:
 python3 -m maildir2tb /path/to/Maildir /path/to/output
 ```
 
-The command takes exactly two positional arguments. `--help` and `--version`
-are also available. The original draft `maildir2tb.sh` is retained for
-reference; use the Python command above.
+The command takes two positional arguments. Use `--retry FILE` to process
+[previously skipped messages](#retrying-skipped-messages). The original
+draft `maildir2tb.sh` is for reference only.
 
 Close Thunderbird before writing its local storage. Stop source mail delivery
 and other mail clients, or use a stable filesystem snapshot. The tool detects
@@ -41,11 +41,17 @@ For source `/backup/Maildir`, root messages become `output/Maildir`. Source
 `output/Maildir.sbd/Projects.sbd/Client`, with an empty `Projects` parent mailbox
 if needed. Empty Maildirs are preserved. A container of multiple Maildirs is
 also accepted. Ambiguous mappings, case/Unicode-normalization collisions, and
-unsafe Thunderbird folder names fail before publication.
+unsafe Thunderbird folder names fail before publication. Colons (`:`) are
+converted to `--` in destination names, with CLI warnings and a mapping in
+`summary.json`. Collisions after replacement are rejected. Source names never change.
 
-Every Maildir must contain `cur`, `new`, and `tmp`. Only direct regular files in
-`cur` and `new` are messages. `tmp` files are excluded and counted. Symlinks,
-special files, malformed messages, and unsupported layouts cause a nonzero exit.
+Every Maildir must contain `cur`, `new`, and `tmp`. Only nonempty regular files
+directly in `cur` and `new` are messages. The converter skips zero-byte files
+on both normal runs and retries, counting them under `skipped_empty` without
+warnings or retry entries. Messages with valid headers and an empty body
+still convert. `tmp` files are excluded and counted separately. Symlinks,
+special files and unsupported layouts stop conversion. Message format errors
+skip the affected messages and produce a nonzero exit after publication.
 
 For a staged import, close Thunderbird and copy the generated `Maildir` mailbox,
 its `Maildir.sbd` directory (when present), and `.maildir2tb-Maildir` metadata
@@ -66,16 +72,105 @@ creates its own `.msf` indexes. No account or profile settings are changed.
   retained in the manifest. Profile tag labels/colors are not configured.
 - Existing Mozilla status/keys, legacy `Status`/`X-Status`, and `Content-Length`
   headers are replaced or removed only in output. Original headers are recorded.
+- A leading legacy mbox `From ...` envelope in a Maildir message is removed
+  from the output header block and preserved verbatim in the manifest. The
+  converter writes one fresh envelope. It also recognizes a sender address
+  and timestamp wrapped onto an indented second line. The first header can
+  start immediately after that timestamp or on the next line. The converter
+  keeps the header and its continuations intact.
 - Other headers and MIME/body bytes remain intact after reversing mboxrd quoting
   and recorded boundary padding. Date headers remain unchanged; source mtime
-  supplies the envelope timestamp. Malformed headers or header blocks above
-  1 MiB are rejected. Bodies and arbitrarily long body lines are streamed.
+  supplies the envelope timestamp. The converter rejects messages with no
+  blank line and header blocks larger than 1 MiB. It streams bodies and
+  arbitrarily long body lines.
 
 The hidden `.maildir2tb-NAME` directory contains a versioned JSONL manifest,
-summary, and `COMPLETE` marker. The manifest records source hashes, original
+summary, and a `COMPLETE` or `PARTIAL` marker. Keep the failure list from a
+partial import until you have recovered the skipped messages.
+The manifest records source hashes, original
 header bytes, offsets, body lengths, flags, dates, and exclusions. It contains
-private mail metadata: keep it as securely as the mailboxes. Summary warnings
-include non-native status mappings and excluded metadata files.
+private mail metadata. Keep it as securely as the mailboxes.
+
+After a successful, verified conversion, you can safely remove the hidden directory without affecting Thunderbird. You will lose the conversion audit trail and the ability to reconstruct original message bytes from the converted output alone.
+
+### Missing blank line before the message body
+
+Some report generators put the first line of the body directly after the
+headers. In this example, the spaces in `Gazebo Test Report:` make it an
+invalid header field name.
+
+**Source message**
+
+```text
+Subject: Nightly tests
+Gazebo Test Report:
+
+All tests passed.
+```
+
+**Converted message** (excerpt)
+
+```text
+Subject: Nightly tests
+
+Gazebo Test Report:
+
+All tests passed.
+```
+
+The converter inserts a blank line above the heading in the output and
+keeps the original blank line below it. The source stays unchanged.
+
+This rule applies to any invalid field on the **last line before the first
+blank line**, including a line without a colon. A valid field such as
+`Report: results` stays in the headers. A line starting with a space or tab
+continues the preceding field. An earlier invalid line or a continuation
+without a preceding field causes the converter to skip that message.
+
+Each insertion adds one warning to `summary.json`. To identify affected
+messages, look for `"inserted_separator": true` in
+`.maildir2tb-NAME/manifest.jsonl`. See the
+[format notes](docs/format.md#inserted-headerbody-separator) for how the
+converter verifies the original bytes.
+
+## Retrying skipped messages
+
+If a nonempty message has malformed headers, a header block over 1 MiB, or no blank
+line separating headers from the body, the converter prints its relative
+path and error on stderr and continues. For example, `Header continuation
+without a field` means a line starts with a space or tab before any field
+that it could continue. Check for accidental indentation, a missing field,
+or an unrecognized wrapped envelope in a working copy. If a previous run
+skipped messages with wrapped envelopes, try the existing failure list with
+the updated converter before editing copies.
+
+| Exit | Result |
+| --- | --- |
+| 0 | All selected messages were converted. The import has a `COMPLETE` marker. |
+| 3 | Verified mail was published with a `PARTIAL` marker. Check `failures.jsonl` for skipped messages. |
+| 1 | A fatal error occurred. Follow the diagnostics before retrying. |
+
+For example, suppose the source is `/backup/Maildir` and the destination
+is `/imports`. Each line of `/imports/.maildir2tb-Maildir/failures.jsonl`
+is a JSON object. Its `source` is a path relative to the input root and
+`error` describes the problem.
+
+1. Copy the listed files to a separate working tree such as
+   `/repairs/Maildir`. Preserve their relative paths and filenames. Each
+   affected folder needs `cur`, `new`, and `tmp` directories. Copy its
+   `dovecot-keywords` file if present. Leave the original archive untouched.
+2. Fix the copies and close Thunderbird. Run the following command.
+
+```sh
+maildir2tb --retry /imports/.maildir2tb-Maildir/failures.jsonl /repairs/Maildir /imports
+```
+
+The retry reads only listed messages and relevant folder metadata. It
+preserves the hierarchy under `Maildir-retry-1` and leaves the original
+import intact. If any messages still fail, use the **new** list in
+`/imports/.maildir2tb-Maildir-retry-1/failures.jsonl` for the next pass.
+That pass creates `Maildir-retry-2`. Reusing a list with the same source
+basename and target fails if its output already exists.
 
 ## Safety and failures
 
@@ -91,8 +186,8 @@ On partial publication, the command reports published paths and leaves a private
 journal and preserve these files. Do not rerun into the same conflicting paths.
 Recover into a fresh target or manually reconcile only this import's paths; the
 converter does not automatically delete published mail or resume an interrupted
-import. A crash or forced kill can leave staging even before publication. A
-missing `COMPLETE` marker means the import must be investigated.
+import. A crash or forced kill can leave staging even before publication.
+If neither marker exists, investigate the interrupted publication.
 
 Ordinary reads can update source access times. Source contents, names, modes,
 and modification times are not changed. Output uses private directories and

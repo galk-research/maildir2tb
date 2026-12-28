@@ -1,0 +1,107 @@
+{
+  "thunderbird": "Mozilla Thunderbird 153.9.0esr",
+  "phases": [
+    {
+      "phase": 0,
+      "index": {
+        "status": 0,
+        "total": 5,
+        "unread": 3,
+        "messages": [
+          {
+            "subject": "fixture 0",
+            "flags": 0,
+            "date": 1546300800,
+            "keywords": ""
+          },
+          {
+            "subject": "fixture 1",
+            "flags": 1,
+            "date": 1546300800,
+            "keywords": "$label1"
+          },
+          {
+            "subject": "fixture 2",
+            "flags": 7,
+            "date": 1546300800,
+            "keywords": ""
+          },
+          {
+            "subject": "fixture 3",
+            "flags": 4096,
+            "date": 1546300800,
+            "keywords": ""
+          },
+          {
+            "subject": "fixture 4",
+            "flags": 0,
+            "date": 1546300800,
+            "keywords": ""
+          }
+        ],
+        "children": [
+          "Empty",
+          "Projects",
+          "\u05e9\u05dc\u05d5\u05dd"
+        ]
+      },
+      "compaction": {
+        "status": 0,
+        "total": 5,
+        "unread": 3
+      },
+      "body_escaping_verified": true
+    },
+    {
+      "phase": 1,
+      "index": {
+        "status": 0,
+        "total": 5,
+        "unread": 3,
+        "messages": [
+          {
+            "subject": "fixture 0",
+            "flags": 0,
+            "date": 1546300800,
+            "keywords": ""
+          },
+          {
+            "subject": "fixture 1",
+            "flags": 1,
+            "date": 1546300800,
+            "keywords": "$label1"
+          },
+          {
+            "subject": "fixture 2",
+            "flags": 7,
+            "date": 1546300800,
+            "keywords": ""
+          },
+          {
+            "subject": "fixture 3",
+            "flags": 4096,
+            "date": 1546300800,
+            "keywords": ""
+          },
+          {
+            "subject": "fixture 4",
+            "flags": 0,
+            "date": 1546300800,
+            "keywords": ""
+          }
+        ],
+        "children": [
+          "Empty",
+          "Projects",
+          "\u05e9\u05dc\u05d5\u05dd"
+        ]
+      },
+      "compaction": {
+        "status": 0,
+        "total": 5,
+        "unread": 3
+      },
+      "body_escaping_verified": true
+    }
+  ]
+}
