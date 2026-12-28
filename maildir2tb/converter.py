@@ -181,7 +181,10 @@ def convert(source, target, *, retry=None, on_failure=None, _hook=None):
                             unsupported = ''.join(c for c in flags if c not in 'SRFP')
                             warnings = []
                             if record['inserted_separator']:
-                                warnings.append('inserted blank line before malformed final header line treated as body')
+                                if record['body_size'] == 0:
+                                    warnings.append('inserted blank line after headers at end of file for empty body')
+                                else:
+                                    warnings.append('inserted blank line before malformed final header line treated as body')
                             if record['source_envelope']:
                                 warnings.append('legacy leading mbox envelope preserved in manifest')
                             if unsupported:

@@ -76,7 +76,17 @@ class MboxEscaper:
 # an envelope. Never search the whole line for a colon: clocks contain them.
 FIELD_START = re.compile(br'[!-9;-~]+:')
 CLOCK = re.compile(br'(?<![0-9])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]+)?')
-WRAPPED_ADDRESS = re.compile(br'[ \t]+<[^<>\r\n]*>')
+# Some exporters omit the time. Match dates and clocks in source order
+# so a clock in the first header's value cannot swallow that header.
+ENVELOPE_STAMP = re.compile(
+    br'(?P<date>(?<![0-9])(?:0?[1-9]|[12][0-9]|3[01])[ \t]+'
+    br'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+[0-9]{4}[ \t]*)'
+    br'|' + CLOCK.pattern, re.IGNORECASE)
+# The sender can wrap inside a display name, after the address. In that
+# case require a date component (year or day) just before the clock.
+# Stop at a colon so an indented field containing a date stays an error.
+WRAPPED_SENDER = re.compile(
+    br'[ \t](?:[ \t]*<[^<>\r\n]*>|[^:\r\n]*[0-9][ \t]+(?=[0-9]{1,2}:[0-9]{2}))')
 # A zone with no delimiter before the next field needs a known endpoint.
 # A space-delimited zone can be recognized without knowing its abbreviation.
 NAMED_ZONE = (
@@ -93,10 +103,21 @@ DATE_SUFFIX = re.compile(
     br'(?:[ \t]+[0-9]{4})?[ \t]*')
 
 
-def envelope_end(line):
+def envelope_end(line, *, wrapped=False):
     """Return a joined field's offset or the end of a recognized date."""
-    for clock in CLOCK.finditer(line):
-        end = DATE_SUFFIX.match(line, clock.end()).end()
+    allow_clock = not wrapped or WRAPPED_SENDER.match(line)
+    for stamp in ENVELOPE_STAMP.finditer(line):
+        if stamp['date']:
+            if wrapped and b':' in line[:stamp.start()]:
+                return None
+            end = stamp.end()
+            # In a full timestamp, "07:" starts the time, not a field.
+            if CLOCK.match(line, end):
+                continue
+        elif allow_clock:
+            end = DATE_SUFFIX.match(line, stamp.end()).end()
+        else:
+            continue
         if end == len(line) or FIELD_START.match(line, end):
             return end
     return None
@@ -110,13 +131,22 @@ def message_headers(raw):
     end = envelope_end(first)
     if end is not None:
         return raw[end:] if end < len(first) else rest
-    if WRAPPED_ADDRESS.match(rest):
+    if rest.startswith((b' ', b'\t')):
         second, _, remaining = rest.partition(b'\n')
         second = second.removesuffix(b'\r')
-        end = envelope_end(second)
+        end = envelope_end(second, wrapped=True)
         if end is not None:
             return rest[end:] if end < len(second) else remaining
     return rest
+
+
+def _terminated_headers(raw):
+    """Terminate an EOF-shortened last line for parsing and output only."""
+    if not raw or raw.endswith(b'\n'):
+        return raw
+    last_lf = raw.rfind(b'\n')
+    crlf = last_lf > 0 and raw[last_lf - 1:last_lf] == b'\r'
+    return raw + (b'\r\n' if crlf and not raw.endswith(b'\r') else b'\n')
 
 
 def read_headers(src):
@@ -127,25 +157,28 @@ def read_headers(src):
         total += len(line)
         if total > MAX_HEADERS:
             raise MessageFormatError('Message headers exceed 1 MiB limit')
-        if line in (b'\n', b'\r\n'):
+        if line in (b'', b'\n', b'\r\n'):
             raw = b''.join(lines)
             have_field = False
-            fields = message_headers(raw).split(b'\n')[:-1]
+            fields = message_headers(_terminated_headers(raw)).split(b'\n')[:-1]
             for index, field_line in enumerate(fields):
                 if field_line[:1] in (b' ', b'\t'):
                     if not have_field:
                         raise MessageFormatError('Header continuation without a field')
                 elif FIELD_START.match(field_line):
                     have_field = True
+                elif not line:
+                    # Without a blank line, only a complete header block is safe.
+                    raise MessageFormatError('Message lacks a header/body separator')
                 elif index == len(fields) - 1:
                     # The blank line belongs after the first line of the body.
                     # Slice the original bytes to preserve any leading envelope.
                     return raw[:-len(lines[-1])], b'', lines[-1] + line
                 else:
                     raise MessageFormatError('Malformed message header')
+            if not line and not have_field:
+                raise MessageFormatError('Message lacks a header/body separator')
             return raw, line, b''
-        if not line:
-            raise MessageFormatError('Message lacks a header/body separator')
         lines.append(line)
 
 
@@ -171,6 +204,7 @@ def write_message(src, output, flags, keywords=()):
     raw_headers, separator, body_prefix = read_headers(src)
     source_headers = raw_headers + separator
     digest = hashlib.sha256(source_headers)
+    raw_headers = _terminated_headers(raw_headers)
     newline = separator or (b'\r\n' if raw_headers.endswith(b'\r\n') else b'\n')
     headers = metadata_headers(raw_headers, flags, newline, keywords)
     timestamp = datetime.fromtimestamp(before[4] / 1e9, timezone.utc)
@@ -199,6 +233,6 @@ def write_message(src, output, flags, keywords=()):
     return dict(offset=start, length=output.tell()-start, source_sha256=digest.hexdigest(),
                 source_size=len(source_headers)+body_size,
                 source_headers_base64=base64.b64encode(source_headers).decode(),
-                inserted_separator=bool(body_prefix),
+                inserted_separator=not separator,
                 body_size=body_size, padding_bytes=len(padding), status_flags=flags,
                 source_envelope=raw_headers.startswith(b'From '), mtime_ns=before[4])

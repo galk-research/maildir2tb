@@ -326,7 +326,31 @@ def test_wrapped_envelope(tmp_path, newline, joined, indent):
     assert snapshot(src) == before
 
 
+@pytest.mark.parametrize('newline,indent', [(b'\n', b'        '), (b'\r\n', b'\t')])
+@pytest.mark.parametrize('joined', [True, False])
+def test_envelope_wrapped_inside_sender_name(tmp_path, newline, indent, joined):
+    src = maildir(tmp_path/'Maildir')
+    envelope = (b'From sender@example.invalid (Example,' + newline + indent +
+                b'Alex)Sun, 06 May 2007 07:59:52 +0200')
+    fields = newline.join([b'X-Spam-Flag: YES', b'\tcontinued', b'Subject: fixture', b'', b''])
+    raw = envelope + (b'' if joined else newline) + fields + b'body'
+    message(src, data=raw)
+    before = snapshot(src)
+    out = tmp_path/'out'
+    result = convert(src, out)
+    assert result['messages'] == 1 and result['failed_messages'] == 0
+    data = (out/'Maildir').read_bytes()
+    assert data.endswith(b'X-Mozilla-Status2: 00000000' + newline + fields + b'body\n\n')
+    rec = next(r for r in records(out) if r['type'] == 'message')
+    assert rec['source_envelope'] and not rec['inserted_separator']
+    assert base64.b64decode(rec['source_headers_base64']) + b'body' == raw
+    assert rec['source_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert snapshot(src) == before
+
+
 @pytest.mark.parametrize('second', [b' Subject: indented', b' <sender@example.invalid> no date',
+                                    b' Subject: Sun, 06 May 2007 07:59:52 +0200',
+                                    b' meeting at 07:59:52',
                                     b' <sender@example.invalid>23 May 2011 19:03:20 -0400 stray text'])
 def test_uncertain_wrapped_envelope_still_reported(tmp_path, second):
     src = maildir(tmp_path/'Maildir')
@@ -404,6 +428,10 @@ def test_localized_joined_envelope(tmp_path,date):
 
 @pytest.mark.parametrize('wrapped', [False, True])
 @pytest.mark.parametrize('stamp,field', [
+    (b'Mon, 24 Nov 2009 ', b'Received'),
+    (b'8 Aug  2010', b'Received'),
+    (b'14  Aug 2010', b'Received'),
+    (b'7 nov 2009', b'Custom-Trace'),
     (b'Sat Apr  5 20:00:00 2014', b'Received'),
     (b'Sat Apr  5 20:00:00 PDT 2014', b'List-Unsubscribe'),
     (b'27 Mar 2014 12:34:56 +02:00 (GMT+02:00)', b'Authentication-Results'),
@@ -428,6 +456,65 @@ def test_joined_field_syntax(tmp_path, wrapped, stamp, field):
     record = next(r for r in records(out) if r['type'] == 'message')
     assert record['source_sha256'] == hashlib.sha256(raw).hexdigest()
     assert base64.b64decode(record['source_headers_base64']) == envelope + headers + b'\r\n'
+
+
+def test_date_only_wrapped_name_before_received(tmp_path):
+    src = maildir(tmp_path/'Maildir')
+    first = b'Received: from mx.example.invalid (mx.example.invalid [192.0.2.1])\n\tby example.invalid\n'
+    raw = b'From sender@example.invalid (Example,\n Sender)Mon, 24 Nov 2009 ' + first + HEADER + b'\nbody'
+    message(src, data=raw)
+    out = tmp_path/'out'
+    assert convert(src, out)['messages'] == 1
+    assert (out/'Maildir').read_bytes().endswith(first + HEADER + b'\nbody\n\n')
+
+
+@pytest.mark.parametrize('newline', [b'\n', b'\r\n'])
+@pytest.mark.parametrize('terminated', [True, False])
+def test_header_only_message_at_eof(tmp_path, newline, terminated):
+    src = maildir(tmp_path/'Maildir')
+    fields = newline.join([b'From: test@example.invalid', b'Subject: only headers',
+                           b'\tfolded', b'Last-Field: retained'])
+    raw = fields + (newline if terminated else b'')
+    message(src, 'a:2,S', raw)
+    message(src, 'b:2,', HEADER+b'\nnext body\n')
+    before = snapshot(src)
+    out = tmp_path/'out'
+    summary = convert(src, out)
+    assert summary['messages'] == 2 and summary['failed_messages'] == 0
+    assert summary['skipped_empty'] == 0 and summary['warnings'] == 1
+    rec, following = [r for r in records(out) if r['type'] == 'message']
+    assert rec['body_size'] == 0 and rec['inserted_separator']
+    assert 'empty body' in rec['warnings'][0]
+    assert rec['source_size'] == len(raw)
+    assert rec['source_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert base64.b64decode(rec['source_headers_base64']) == raw
+    box = (out/'Maildir').read_bytes()
+    assert box[:rec['length']].endswith(fields + newline * 2 + b'\n')
+    assert box[following['offset']:].startswith(b'From - ')
+    assert snapshot(src) == before
+
+
+def test_retry_header_only_message(tmp_path):
+    src = maildir(tmp_path/'Maildir')
+    message(src, data=b'broken')
+    out = tmp_path/'out'
+    convert(src, out)
+    meta = out/'.maildir2tb-Maildir'
+    fixes = maildir(tmp_path/'fixes')
+    message(fixes, data=b'Subject: no body')
+    result = convert(fixes, out, retry=meta/'failures.jsonl')
+    assert result['recovered_messages'] == 1 and result['failed_messages'] == 0
+    assert (out/'Maildir').read_bytes().endswith(b'Subject: no body\n\n\n')
+    assert (meta/'COMPLETE').exists() and not (meta/'failures.jsonl').exists()
+
+
+@pytest.mark.parametrize('raw', [b'Subject: test\nunseparated text', b'From - Sat Apr 05 20:00:00 2014\n',
+                                 b'\torphan continuation', b'not a field\nSubject: test\n'])
+def test_eof_requires_valid_headers(tmp_path, raw):
+    src = maildir(tmp_path/'Maildir')
+    message(src, data=raw)
+    result = convert(src, tmp_path/'out')
+    assert result['failed_messages'] == 1 and result['messages'] == 0
 
 
 def test_zero_byte_files_are_excluded_without_errors(tmp_path):

@@ -75,16 +75,18 @@ creates its own `.msf` indexes. No account or profile settings are changed.
   headers are replaced or removed only in output. Original headers are recorded.
 - A leading legacy mbox `From ...` envelope in a Maildir message is removed
   from the output header block and preserved verbatim in the manifest. The
-  converter writes one fresh envelope. It also recognizes a sender address
-  and timestamp wrapped onto an indented second line. The first header can
-  start immediately after the timestamp or on the next line. The converter
+  converter writes one fresh envelope. It recognizes envelopes that wrap
+  before the sender address or partway through a display name, with the
+  timestamp on an indented second line. The first header can follow a
+  date without a time, including forms like `8 Aug  2010Received:`,
+  or start on the next line. The converter
   recognizes joined headers by field-name syntax, including custom fields,
   and keeps their continuation lines. See the
   [supported envelope formats](docs/format.md#legacy-envelopes-and-destination-renaming-2026-12-28).
 - Other headers and MIME/body bytes remain intact after reversing mboxrd quoting
   and recorded boundary padding. Date headers remain unchanged; source mtime
-  supplies the envelope timestamp. The converter rejects messages with no
-  blank line and header blocks larger than 1 MiB. It streams bodies and
+  supplies the envelope timestamp. The converter rejects header blocks
+  larger than 1 MiB. It streams bodies and
   arbitrarily long body lines.
 
 The hidden `.maildir2tb-NAME` directory contains a versioned JSONL manifest,
@@ -98,6 +100,14 @@ After a successful, verified conversion, you can safely remove the hidden direct
 
 ### Missing blank line before the message body
 
+**Headers only.** If a file ends after one or more valid headers, the
+converter imports it as a message with an empty body. The last header can
+end with LF, CRLF, or no newline. The converter adds the missing line
+ending and blank separator as needed in the output. Files previously
+skipped for this reason can be [retried](#retrying-skipped-messages)
+without editing them. Zero-byte files are still skipped.
+
+**Body heading mixed into the headers.**
 Some report generators put the first line of the body directly after the
 headers. In this example, the spaces in `Gazebo Test Report:` make it an
 invalid header field name.
@@ -138,8 +148,8 @@ converter verifies the original bytes.
 
 ## Retrying skipped messages
 
-If a nonempty message has malformed headers, a header block over 1 MiB, or no blank
-line separating headers from the body, the converter prints its relative
+If a nonempty message has malformed headers, a header block over 1 MiB, or
+unseparated body text it cannot recover, the converter prints its relative
 path and error on stderr and continues. For example, `Header continuation
 without a field` means a line starts with a space or tab before any field
 that it could continue. Check for accidental indentation, a missing field,
