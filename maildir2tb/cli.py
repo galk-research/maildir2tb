@@ -11,7 +11,7 @@ from .safety import ConversionError
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Convert a quiescent Maildir tree to Thunderbird mboxrd. Close Thunderbird before writing its Local Folders. Never modifies source mail.')
     parser.add_argument('--version', action='version', version=__version__)
-    parser.add_argument('--retry', metavar='FILE', help='convert only messages in failures.jsonl into a separate NAME-retry-N folder')
+    parser.add_argument('--retry', metavar='FILE', help='retry listed messages in their original folders with Thunderbird closed')
     parser.add_argument('source_maildir')
     parser.add_argument('target_thunderbird_folder')
     args = parser.parse_args(argv)
@@ -34,6 +34,8 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, old)
     for rename in summary['folder_renames']:
         print(f'Warning: folder {rename["source"]!r} mapped to {rename["destination"]!r} (: replaced with --).', file=sys.stderr)
+    if 'recovered_messages' in summary:
+        print(f'Recovered {summary["recovered_messages"]} messages in the original hierarchy.')
     print(f'Converted {summary["messages"]} messages in {summary["folders"]} folders under {summary["root"]!r}; '
           f'{summary["skipped_empty"]} empty files skipped; '
           f'{summary["skipped_tmp"]} tmp files skipped; {summary["ignored_files"]} metadata/other files excluded; '

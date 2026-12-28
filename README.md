@@ -31,8 +31,9 @@ many concurrent changes but does not provide a snapshot of a live mail server.
 
 The target is a directory containing mailbox files, not a Thunderbird profile
 root. Its parent must exist. Both a new directory and an existing Local Folders
-or `.sbd` directory are supported. Existing names are never overwritten or
-merged. Paths with symlink components are rejected; use their physical paths.
+or `.sbd` directory are supported. A normal conversion refuses existing
+output names. Only an explicit retry can update a matching partial import.
+Use physical paths because symlink components are rejected.
 
 ## Folder layout
 
@@ -76,8 +77,10 @@ creates its own `.msf` indexes. No account or profile settings are changed.
   from the output header block and preserved verbatim in the manifest. The
   converter writes one fresh envelope. It also recognizes a sender address
   and timestamp wrapped onto an indented second line. The first header can
-  start immediately after that timestamp or on the next line. The converter
-  keeps the header and its continuations intact.
+  start immediately after the timestamp or on the next line. The converter
+  recognizes joined headers by field-name syntax, including custom fields,
+  and keeps their continuation lines. See the
+  [supported envelope formats](docs/format.md#legacy-envelopes-and-destination-renaming-2026-12-28).
 - Other headers and MIME/body bytes remain intact after reversing mboxrd quoting
   and recorded boundary padding. Date headers remain unchanged; source mtime
   supplies the envelope timestamp. The converter rejects messages with no
@@ -165,16 +168,27 @@ is a JSON object. Its `source` is a path relative to the input root and
 maildir2tb --retry /imports/.maildir2tb-Maildir/failures.jsonl /repairs/Maildir /imports
 ```
 
-The retry reads only listed messages and relevant folder metadata. It
-preserves the hierarchy under `Maildir-retry-1` and leaves the original
-import intact. If any messages still fail, use the **new** list in
-`/imports/.maildir2tb-Maildir-retry-1/failures.jsonl` for the next pass.
-That pass creates `Maildir-retry-2`. Reusing a list with the same source
-basename and target fails if its output already exists.
+Use the **same destination** as the original conversion. The retry reads
+only the listed source messages and relevant folder metadata. It inserts
+recovered messages at their original positions in the original mailboxes.
+For example, a message from `.Projects.Client/new` goes into
+`/imports/Maildir.sbd/Projects.sbd/Client`. Unaffected mailboxes stay in place.
+
+If messages still fail, repeat the same command. The converter updates
+`failures.jsonl` at the same path to contain only unresolved messages.
+When none remain, it removes the list and replaces `PARTIAL` with `COMPLETE`.
+Stale lists cannot add a message twice. A fresh target produces a standalone
+conversion of the listed messages only.
+
+**Retry before opening the import in Thunderbird.** Keep the hidden metadata
+directory intact. The converter checks each affected mailbox against the
+original checksum and refuses to update a changed mailbox or one with an
+existing `.msf` index. Allow free space for temporary copies of affected
+mailboxes, the recovered messages and updated metadata.
 
 ## Safety and failures
 
-Source/target overlap and existing output names are rejected. New target trees
+Source/target overlap is rejected. New target trees
 are published atomically without replacement. Publication into an existing
 folder is journaled but cannot be globally atomic: children and metadata are
 published before the root mailbox. Files are synced before success is reported.
@@ -188,6 +202,11 @@ Recover into a fresh target or manually reconcile only this import's paths; the
 converter does not automatically delete published mail or resume an interrupted
 import. A crash or forced kill can leave staging even before publication.
 If neither marker exists, investigate the interrupted publication.
+
+Retries exchange verified mailbox files individually and publish metadata
+last. If an exchange fails, the converter attempts to restore the originals.
+A crash or failed rollback can leave a mixture of versions. Keep the recovery
+directory and its `journal.json` and `merged/` contents until reconciled.
 
 Ordinary reads can update source access times. Source contents, names, modes,
 and modification times are not changed. Output uses private directories and

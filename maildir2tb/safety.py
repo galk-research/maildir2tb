@@ -52,15 +52,23 @@ def signature(st):
 
 
 def rename_new(src_fd, src, dst_fd, dst):
-    # Linux renameat2(RENAME_NOREPLACE) never replaces even an empty directory.
+    _rename(src_fd, src, dst_fd, dst, 1)  # RENAME_NOREPLACE
+
+
+def exchange(src_fd, src, dst_fd, dst):
+    """Swap existing paths atomically, retaining the previous file for rollback."""
+    _rename(src_fd, src, dst_fd, dst, 2)  # RENAME_EXCHANGE
+
+
+def _rename(src_fd, src, dst_fd, dst, flags):
     libc = ctypes.CDLL(None, use_errno=True)
     if not hasattr(libc, 'renameat2'):
-        raise ConversionError('Atomic no-clobber publication requires Linux renameat2')
+        raise ConversionError('Atomic publication requires Linux renameat2')
     fn = libc.renameat2
     fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     fn.restype = ctypes.c_int
-    if fn(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), 1):
+    if fn(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), flags):
         error = ctypes.get_errno()
         if error in (errno.ENOSYS, errno.EINVAL):
-            raise ConversionError('Filesystem does not support no-clobber publication')
+            raise ConversionError('Filesystem does not support required atomic rename')
         raise OSError(error, os.strerror(error), dst)

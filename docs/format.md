@@ -64,14 +64,27 @@ filenames containing newlines. The report contains no message headers or bodies.
 Summary counts `messages` and `source_bytes` cover successful messages only.
 `failed_messages` counts skipped messages separately from warnings.
 
-The initial import has `attempt` 0. A retry increments this number and uses
-the input basename with a `-retry-N` suffix, shortening the basename if
-needed for the 180-byte limit. Only listed messages, their containing
+The initial import has `attempt` 0. Each retry increments this number and
+retains the original import root. Only listed messages, their containing
 Maildirs and relevant keyword files enter the retry inventory. The converter
 rejects empty lists, duplicate paths, inconsistent attempts, missing files,
 symlinks and paths outside the allowed `cur` and `new` locations.
 Source changes, filesystem errors and failed verification remain fatal.
 See [retry instructions](../README.md#retrying-skipped-messages).
+
+For an existing partial import, each recovered record replaces its matching
+`failed` record in manifest order. The converter copies existing mbox records
+verbatim, inserts the recovered records, and updates offsets and checksums.
+The summary gives cumulative counts and `recovered_messages` for the latest
+pass. Unresolved records keep their positions and appear in the updated
+`failures.jsonl`. The list disappears after the last failure is resolved.
+
+The converter locks the target directory against concurrent retries. Linux
+`renameat2(RENAME_EXCHANGE)` swaps each changed mailbox with a verified staged
+copy, then swaps the metadata directory. Each swap is atomic. A multi-file
+update can be interrupted. The journal records the planned paths and original
+file identities so the original versions can be located on either side of
+each exchange. Caught failures trigger rollback in reverse order.
 
 ### Inserted header/body separator
 
@@ -127,9 +140,9 @@ the original subjects and returned the heading as the first body line. The
 same checks passed after compaction and index reconstruction. This run is
 separate from the saved JSON report and the automated test count.
 
-A separate synthetic retry check in Thunderbird 153.9.0 found five messages
-in the original root mailbox and only the corrected message in `Import-retry-1`.
-The counts held after compacting the original folder and rebuilding indexes.
+A separate synthetic retry check in Thunderbird 153.9.0 found the five
+original messages and the recovered message in the same root mailbox.
+All six remained after compaction and index reconstruction.
 
 ## Remaining compatibility limits
 
@@ -155,24 +168,26 @@ Folder colons map to `--` for the import root and every descendant.
 records the paths and the CLI emits warnings. Colliding names fail before
 publication.
 
-Some legacy envelopes are joined directly to the first header. When an RFC-style
-envelope timestamp with numeric or recognized named timezone is immediately followed by a field name,
-the converter retains that field and its continuations rather than discarding the
-whole physical line. Both LF and CRLF forms have synthetic regression coverage.
+Some legacy envelopes are joined directly to the first header. The parser
+locates the end of the timestamp, then applies the same field-name rule as
+for ordinary headers. This works for `Received:`, `Return-path:`, and custom
+fields. The field and its continuation lines retain their original bytes,
+subject to the usual status and metadata replacements.
 
 An envelope can also span two physical lines. After a leading `From ` line,
 the parser recognizes a second line beginning with spaces or tabs, an
-angle-bracketed address and an RFC-style date with a recognized time zone.
+angle-bracketed address and a timestamp.
 The timestamp can end the line or run directly into a field name, as in
 `-0400Return-path:`. Both forms preserve the first field and its folded
 continuations. An ambiguous indented line still triggers a message format
 error and appears in `failures.jsonl`.
 
-The fallback for localized or obsolete envelope dates recognizes a clock and a
-following standard field such as `Received:`, with optional numeric or named
-timezone. It does not decode or rewrite localized date bytes in the retained
-original-header record. Synthetic tests cover named zones, extra whitespace,
-one-digit hours, omitted weekdays, and non-ASCII month text.
+Both layouts use the clock to locate the boundary, so the month and weekday
+can be localized. The parser handles a trailing four-digit year in traditional
+mbox dates, numeric offsets such as `-0700` or `+02:00`, named time zones and
+parenthesized zone comments. An abbreviation attached directly to a field
+name needs a recognized zone prefix to separate the two reliably. Synthetic
+tests cover LF and CRLF, folded fields and non-ASCII month text.
 
 A fresh real-mail sample converted 1,000 messages without folder-name or header
 exclusions (699 had legacy envelopes). The source hashes for all 1,000 originals

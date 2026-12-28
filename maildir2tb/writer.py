@@ -72,49 +72,50 @@ class MboxEscaper:
         self.output.write(self.prefix)
 
 
-# Some old exports concatenate an RFC-style envelope date and the first field.
-ENVELOPE_DATE = (
-    br'(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?[ \t]+)?[0-9]{1,2}[ \t]+'
-    br'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+'
-    br'[0-9]{4}[ \t]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?[ \t]+'
-    br'(?:[+-][0-9]{4}|GMT|UTC|UT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|IDT|IST)'
-    br'(?:[ \t]*\([A-Za-z ]+\))?')
-FIELD_START = br'(?P<field>[!-9;-~]+:)'
-JOINED_ENVELOPE = re.compile(ENVELOPE_DATE + br'[ \t]*' + FIELD_START)
+# Use the same field-name syntax for ordinary headers and fields glued to
+# an envelope. Never search the whole line for a colon: clocks contain them.
+FIELD_START = re.compile(br'[!-9;-~]+:')
+CLOCK = re.compile(br'(?<![0-9])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]+)?')
+WRAPPED_ADDRESS = re.compile(br'[ \t]+<[^<>\r\n]*>')
+# A zone with no delimiter before the next field needs a known endpoint.
+# A space-delimited zone can be recognized without knowing its abbreviation.
+NAMED_ZONE = (
+    br'(?:[A-Za-z]{1,8}(?=[ \t(]|$)|'
+    br'UTC|GMT|UT|CEST|CET|EEST|EET|WEST|WET|BST|EST|EDT|CST|CDT|'
+    br'MST|MDT|PST|PDT|IDT|IST|JST|AEST|AEDT)')
+# RFC dates put the year before the clock. Traditional mbox dates put it
+# after, sometimes with a zone on either side. Consume the suffix once so
+# a failed match cannot reinterpret part of a timezone as a header name.
+DATE_SUFFIX = re.compile(
+    br'(?:[ \t]+[0-9]{4})?'
+    br'(?:[ \t]*(?:GMT|UTC)?[+-][0-9]{2}:?[0-9]{2}|[ \t]+' + NAMED_ZONE + br')?'
+    br'(?:[ \t]*\([^()\r\n]*\))?'
+    br'(?:[ \t]+[0-9]{4})?[ \t]*')
 
-# A wrapped sender address and date may end the envelope or run straight
-# into the first field. Indentation alone is not evidence of an envelope.
-WRAPPED_ENVELOPE = re.compile(
-    br'[ \t]+<[^<>\r\n]*>[ \t]*' + ENVELOPE_DATE +
-    br'[ \t]*(?:' + FIELD_START + br'|\r?$)')
 
-
-# Localized/obsolete envelope dates cannot always be parsed as RFC dates. A
-# clock immediately followed by a known field (optionally after a timezone)
-# still provides an unambiguous boundary without decoding sender/date bytes.
-JOINED_KNOWN_FIELD = re.compile(
-    br'[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?'
-    br'(?:[ \t]+(?:[+-][0-9]{4}|[A-Za-z]{1,5})'
-    br'(?:[ \t]*\([A-Za-z ]+\))?)?[ \t]*'
-    br'(?P<field>(?:Received|Return-Path|Delivered-To|From|To|Cc|Bcc|Date|'
-    br'Subject|Message-ID|MIME-Version|Content-Type|Content-Transfer-Encoding|'
-    br'X-[!-9;-~]+):)', re.IGNORECASE)
+def envelope_end(line):
+    """Return a joined field's offset or the end of a recognized date."""
+    for clock in CLOCK.finditer(line):
+        end = DATE_SUFFIX.match(line, clock.end()).end()
+        if end == len(line) or FIELD_START.match(line, end):
+            return end
+    return None
 
 
 def message_headers(raw):
     if not raw.startswith(b'From '):
         return raw
-    first, newline, rest = raw.partition(b'\n')
-    joined = JOINED_ENVELOPE.search(first) or JOINED_KNOWN_FIELD.search(first)
-    if joined:
-        return first[joined.start('field'):] + newline + rest
-    if rest.startswith((b' ', b'\t')):
-        second, newline, remaining = rest.partition(b'\n')
-        wrapped = WRAPPED_ENVELOPE.match(second)
-        if wrapped:
-            if wrapped['field']:
-                return second[wrapped.start('field'):] + newline + remaining
-            return remaining
+    first, _, rest = raw.partition(b'\n')
+    first = first.removesuffix(b'\r')
+    end = envelope_end(first)
+    if end is not None:
+        return raw[end:] if end < len(first) else rest
+    if WRAPPED_ADDRESS.match(rest):
+        second, _, remaining = rest.partition(b'\n')
+        second = second.removesuffix(b'\r')
+        end = envelope_end(second)
+        if end is not None:
+            return rest[end:] if end < len(second) else remaining
     return rest
 
 
@@ -134,7 +135,7 @@ def read_headers(src):
                 if field_line[:1] in (b' ', b'\t'):
                     if not have_field:
                         raise MessageFormatError('Header continuation without a field')
-                elif re.match(br'^[!-9;-~]+:', field_line):
+                elif FIELD_START.match(field_line):
                     have_field = True
                 elif index == len(fields) - 1:
                     # The blank line belongs after the first line of the body.

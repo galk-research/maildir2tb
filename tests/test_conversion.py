@@ -402,6 +402,34 @@ def test_localized_joined_envelope(tmp_path,date):
     assert first in (tmp_path/'out'/'Maildir').read_bytes()
 
 
+@pytest.mark.parametrize('wrapped', [False, True])
+@pytest.mark.parametrize('stamp,field', [
+    (b'Sat Apr  5 20:00:00 2014', b'Received'),
+    (b'Sat Apr  5 20:00:00 PDT 2014', b'List-Unsubscribe'),
+    (b'27 Mar 2014 12:34:56 +02:00 (GMT+02:00)', b'Authentication-Results'),
+    (b'27 Mar 2014 12:34:56+0200', b'Received'),
+    (b'27 Mar 2014 12:34:56 GMT+02:00', b'Custom-Trace'),
+    (b'27 Mar 2014 12:34:56 CEST', b'DKIM-Signature'),
+    (b'27 \xd0\xbc\xd0\xb0\xd1\x80 14 2:34:56', b'Vendor.Foo+Bar'),
+    (b'27 Mar 2014 12:34:56 ZZZ ', b'ARC-Seal'),
+    (b'27 Mar 2014 12:34:56 -0700', b'custom!field'),
+])
+def test_joined_field_syntax(tmp_path, wrapped, stamp, field):
+    src = maildir(tmp_path/'Maildir')
+    envelope = b'From "Sender"' + (b'\r\n\t' if wrapped else b' ') + b'<a@example.invalid>' + stamp
+    headers = field + b': first value at 12:10:09\r\n\tcontinuation\r\nSubject: fixture\r\n'
+    raw = envelope + headers + b'\r\nbody\r\n'
+    message(src, data=raw)
+    out = tmp_path/'out'
+    summary = convert(src, out)
+    assert summary['messages'] == 1 and not summary['failed_messages']
+    assert (out/'Maildir').read_bytes().endswith(b'X-Mozilla-Status2: 00000000\r\n' +
+                                               headers + b'\r\nbody\r\n\n')
+    record = next(r for r in records(out) if r['type'] == 'message')
+    assert record['source_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert base64.b64decode(record['source_headers_base64']) == envelope + headers + b'\r\n'
+
+
 def test_zero_byte_files_are_excluded_without_errors(tmp_path):
     src = maildir(tmp_path/'Maildir')
     message(src, 'empty:2,T', b'')
@@ -435,7 +463,7 @@ def test_retry_old_zero_byte_failure(tmp_path):
     summary = convert(src, out, retry=report)
     assert summary['messages'] == summary['failed_messages'] == summary['warnings'] == 0
     assert summary['skipped_empty'] == 1
-    assert not (out/'.maildir2tb-Maildir-retry-1'/'failures.jsonl').exists()
+    assert not (out/'.maildir2tb-Maildir'/'failures.jsonl').exists()
 
 
 def test_cli_partial_and_selective_retry(tmp_path):
@@ -468,10 +496,11 @@ def test_cli_partial_and_selective_retry(tmp_path):
     assert [r['source'] for r in failures] == ['cur/b\nbad:2,FR', '.Projects.Child/new/other:2,a']
     assert 'private body' not in report.read_text()
     assert all(r['attempt'] == 0 for r in failures)
-    original = snapshot(out)
+    stale = tmp_path/'stale.jsonl'
+    stale.write_bytes(report.read_bytes())
 
     # A repair copy can contain just the listed files and folder metadata.
-    fixes = maildir(tmp_path/'fixes'/'Maildir')
+    fixes = maildir(tmp_path/'fixes'/'RepairCopy')
     message(fixes, 'b\nbad:2,FR', HEADER+b'\nfixed\n')
     nested = maildir(fixes/'.Projects.Child')
     (nested/'dovecot-keywords').write_text('0 tag\n')
@@ -482,23 +511,35 @@ def test_cli_partial_and_selective_retry(tmp_path):
     result = run(fixes, '--retry', report)
     assert result.returncode == 3, result.stderr
     assert snapshot(fixes) == fixes_before
-    assert all(snapshot(out)[k] == v for k,v in original.items() if k != '.')
-    first = (out/'Maildir-retry-1').read_bytes()
-    assert first.count(b'From - ') == 1 and b'fixed\n' in first
+    assert 'Recovered 1 messages' in result.stdout
+    first = (out/'Maildir').read_bytes()
+    assert first.count(b'From - ') == 3
+    assert first.index(b'first\n') < first.index(b'fixed\n') < first.index(b'last\n')
     assert b'X-Mozilla-Status: 0006' in first
-    next_report = out/'.maildir2tb-Maildir-retry-1'/'failures.jsonl'
-    assert json.loads(next_report.read_text())['source'] == '.Projects.Child/new/other:2,a'
-    assert run(fixes, '--retry', report).returncode == 1  # stale retry would collide
-    assert (out/'Maildir-retry-1').read_bytes() == first
+    assert json.loads(report.read_text())['source'] == '.Projects.Child/new/other:2,a'
+    assert run(src, '--retry', stale).returncode == 1
+    assert (out/'Maildir').read_bytes() == first
+    root_stat = (out/'Maildir').stat()
 
     message(nested, 'other:2,a', HEADER+b'\nsecond fix\n', state='new')
-    result = run(fixes, '--retry', next_report)
+    result = run(fixes, '--retry', report)
     assert result.returncode == 0, result.stderr
-    final = out/'.maildir2tb-Maildir-retry-2'
-    assert (final/'COMPLETE').exists() and not (final/'failures.jsonl').exists()
-    assert (out/'Maildir-retry-2').stat().st_size == 0
-    data = (out/'Maildir-retry-2.sbd'/'Projects.sbd'/'Child').read_bytes()
+    final = out/'.maildir2tb-Maildir'
+    assert (final/'COMPLETE').exists() and not report.exists() and not (final/'PARTIAL').exists()
+    assert {p.name for p in out.iterdir()} == {'Maildir','Maildir.sbd','.maildir2tb-Maildir'}
+    assert (out/'Maildir').stat().st_ino == root_stat.st_ino
+    data = (out/'Maildir.sbd'/'Projects.sbd'/'Child').read_bytes()
     assert b'second fix' in data and b'X-Mozilla-Keys: tag' in data
+    summary = json.loads((final/'summary.json').read_text())
+    assert summary['messages'] == 4 and summary['failed_messages'] == 0
+    assert summary['attempt'] == 2 and summary['recovered_messages'] == 1
+    assert not any(r['type']=='failed' for r in records(out))
+    from maildir2tb.verify import verify_payload
+    verify_payload(out, final)
+    for info in summary['mailboxes']:
+        content = (out/info['path']).read_bytes()
+        assert info['sha256'] == hashlib.sha256(content).hexdigest()
+        assert info['size'] == len(content)
     assert snapshot(src) == before
 
 
@@ -525,3 +566,79 @@ def test_unsafe_or_invalid_retry_fails_before_publication(tmp_path, case):
         convert(src, out, retry=report)
     assert not out.exists() and snapshot(src) == before
     assert not list(tmp_path.glob('.maildir2tb-stage-*'))
+
+
+@pytest.mark.parametrize('problem', ['modified', 'symlink', 'index', 'metadata', 'race',
+                                     'interrupted', 'corrupt_staging'])
+def test_merge_refuses_conflicts_and_rolls_back(tmp_path, problem):
+    src = maildir(tmp_path/'Maildir')
+    child = maildir(src/'.Child')
+    for folder in (src, child):
+        message(folder, 'ok:2,S')
+        message(folder, 'bad:2,S', b'broken')
+    out = tmp_path/'out'
+    convert(src, out)
+    report = out/'.maildir2tb-Maildir'/'failures.jsonl'
+    for folder in (src, child):
+        message(folder, 'bad:2,S', HEADER+b'\nrepaired\n')
+    box = out/'Maildir.sbd'/'Child'
+    if problem == 'modified':
+        box.write_bytes(box.read_bytes().replace(b'body', b'edit'))
+    elif problem == 'symlink':
+        box.unlink()
+        box.symlink_to(child/'cur'/'ok:2,S')
+    elif problem == 'index':
+        box.with_suffix('.msf').write_bytes(b'index')
+    elif problem == 'metadata':
+        (report.parent/'unrelated').write_bytes(b'user data')
+    before = snapshot(out)
+    source_before = snapshot(src)
+    calls = 0
+
+    def hook(event, payload):
+        nonlocal calls
+        if event != 'before_publish':
+            return
+        calls += 1
+        if problem == 'interrupted' and calls == 3:
+            raise KeyboardInterrupt()
+        if problem == 'corrupt_staging' and calls == 2:
+            (payload/'Maildir.sbd'/'Child').write_bytes(b'truncated')
+        if problem == 'race' and calls == 2:
+            box.write_bytes(b'other writer')
+            before.update({k:v for k,v in snapshot(out).items() if k == 'Maildir.sbd/Child'})
+
+    with pytest.raises(KeyboardInterrupt if problem == 'interrupted' else (ConversionError, OSError)):
+        convert(src, out, retry=report, _hook=hook)
+    after = snapshot(out)
+    # Exchanging files can change the parent directory timestamps.
+    assert set(before) == set(after)
+    assert all(v == after[k] for k,v in before.items() if v[-1] is not None)
+    assert snapshot(src) == source_before
+    assert not list(tmp_path.glob('.maildir2tb-stage-*'))
+
+
+def test_retry_matches_clean_import(tmp_path):
+    src = maildir(tmp_path/'Maildir')
+    child = maildir(src/'Parent'/'Child')
+    out = tmp_path/'out'
+    for folder in (src, child):
+        message(folder, 'b:2,F')
+        message(folder, 'a:2,S', b'broken')
+        message(folder, 'c:2,S', b'broken')
+    convert(src, out)
+    report = out/'.maildir2tb-Maildir'/'failures.jsonl'
+    for folder in (src, child):
+        message(folder, 'a:2,S', HEADER+b'\nAAAA\n')
+        message(folder, 'c:2,S', HEADER+b'\nCCCC\n')
+    subset = tmp_path/'subset.jsonl'
+    subset.write_text(report.read_text().splitlines(keepends=True)[0])
+    partial = convert(src, out, retry=subset)
+    assert partial['failed_messages'] == 3 and partial['recovered_messages'] == 1
+    final = convert(src, out, retry=report)
+    clean = tmp_path/'clean'
+    expected = convert(src, clean)
+    assert final['mailboxes'] == expected['mailboxes']
+    assert records(out) == records(clean)
+    assert final['messages'] == 6 and final['source_bytes'] == expected['source_bytes']
+    assert final['warnings'] == expected['warnings']

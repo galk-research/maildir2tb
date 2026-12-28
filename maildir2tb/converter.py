@@ -1,5 +1,6 @@
 """Stage, verify and publish complete mailbox trees without clobbering data."""
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from .discovery import scan, mappings, safe_name, canonical, verify_source
 from .safety import ConversionError, open_dir, open_relative, rename_new, signature
 from .writer import MessageFormatError, write_message, CHUNK
 from .verify import verify_payload
+from .retry import prepare_retry, publish_retry
 
 
 def dump_line(stream, value):
@@ -93,6 +95,10 @@ def convert(source, target, *, retry=None, on_failure=None, _hook=None):
             resolved_target in resolved_source.parents):
         raise ConversionError('Source and target must not overlap')
     root_name = safe_name(source.name or 'Imported')
+    if retry is not None:
+        report_parent = Path(os.path.abspath(retry)).parent
+        if report_parent.name.startswith('.maildir2tb-'):
+            root_name = safe_name(report_parent.name.removeprefix('.maildir2tb-'))
     if not target.parent.is_dir():
         raise ConversionError('Target parent must already exist')
     root_fd, parent_fd, target_fd = None, None, None
@@ -111,18 +117,16 @@ def convert(source, target, *, retry=None, on_failure=None, _hook=None):
         stage = Path(tempfile.mkdtemp(prefix='.maildir2tb-stage-', dir=f'/proc/self/fd/{parent_fd}'))
         stage_name = stage.name
         db, folders, attempt = scan(root_fd, stage/'inventory.sqlite', retry)
-        if attempt:
-            # A given retry list always maps to the same, separate import.
-            suffix = f'-retry-{attempt}'
-            prefix = root_name.encode()[:180-len(suffix)].decode('utf-8', 'ignore')
-            root_name = safe_name(prefix + suffix)
         paths = mappings(folders, root_name)
         folder_renames = [dict(source="/".join((source.name,) + logical), destination=relative)
                           for logical, relative in paths.items()
                           if ":" in source.name or any(":" in part for part in logical)]
         meta_name = '.maildir2tb-' + root_name
         names = [root_name, root_name+'.sbd', root_name+'.msf', meta_name]
-        if target_fd is not None:
+        merging = bool(attempt and target_fd is not None and meta_name in os.listdir(target_fd))
+        if merging:
+            fcntl.flock(target_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif target_fd is not None:
             check_collisions(target_fd, names)
         payload = stage/'payload'
         payload.mkdir(mode=0o700)
@@ -212,8 +216,11 @@ def convert(source, target, *, retry=None, on_failure=None, _hook=None):
             if file_digest(payload/item['path']) != item['sha256']:
                 raise ConversionError(f'Staged mailbox verification failed: {item["path"]!r}')
         verify_payload(payload, metadata)
+        if merging:
+            summary, expected_boxes, original_meta = prepare_retry(
+                target_fd, stage, meta_name, summary, paths, folders)
         verify_source(root_fd, db)
-        fsync_tree(payload)
+        fsync_tree(stage/'merged' if merging else payload)
         db.close()
         db = None
         if signature(os.stat(target.parent, follow_symlinks=False))[:2] != parent_sig:
@@ -221,6 +228,9 @@ def convert(source, target, *, retry=None, on_failure=None, _hook=None):
         if target_fd is not None:
             if signature(os.stat(target, follow_symlinks=False))[:2] != signature(os.fstat(target_fd))[:2]:
                 raise ConversionError('Target changed during conversion')
+            if merging:
+                publish_retry(target_fd, stage, meta_name, expected_boxes, original_meta, published, _hook)
+                return summary
             check_collisions(target_fd, names)
         stage_fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         payload_fd = os.open(payload, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
